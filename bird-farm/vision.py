@@ -134,7 +134,13 @@ def arrows_available(hud):
 
     # The two right-aligned digits are 15 px apart. Ignore the small bright
     # fragments of the arrow icon above and to the left of the count.
-    digits = (white[43:68, 21:56] > 145).astype("uint8")
+    count = white[43:68, 21:56]
+    digits = (count > 145).astype("uint8")
+    # The thin vertical stroke of 5 can lose a row at this threshold,
+    # leaving only the 0 in 50. Bridge short vertical gaps only where
+    # there is a faint stroke. Never join neighboring digits horizontally.
+    closed = cv.morphologyEx(digits, cv.MORPH_CLOSE, np.ones((3, 1), "uint8"))
+    digits = closed & (count > 115)
     _, labels, stats, _ = cv.connectedComponentsWithStats(digits)
     glyphs = sorted(
         (x, y, w, h, i)

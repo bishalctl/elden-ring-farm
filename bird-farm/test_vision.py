@@ -82,6 +82,21 @@ class VisionTests(unittest.TestCase):
         hud[7] = 0
         self.assertIsNone(arrows_available(hud))
 
+    def test_faint_stroke_in_fifty_is_not_zero(self):
+        hud = np.zeros((76, 64, 3), np.uint8)
+        hud[[7, 70], 5:57] = 180
+        cv.ellipse(hud, (47, 55), (5, 9), 0, 0, 360, (255, 255, 255), 2)
+        # Reproduce the split in the leading 5 at the live HUD threshold.
+        hud[46:49, 27:37] = 255
+        hud[48:56, 27:29] = 255
+        hud[51, 27:29] = (129, 145, 158)
+        hud[54:57, 27:36] = 255
+        hud[56:64, 34:37] = 255
+        hud[63:66, 27:36] = 255
+        self.assertTrue(arrows_available(hud))
+        hud[43:68, 21:39] = 0
+        self.assertFalse(arrows_available(hud))
+
     def test_rune_count_retries_an_extra_ocr_digit(self):
         hud = np.zeros((160, 360, 3), np.uint8)
         hud[80:120, 27:29] = 255

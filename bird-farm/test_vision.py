@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import bird
 import grace
-from vision import Counter, Patrol, cv, np, read_total
+from vision import Counter, Patrol, arrows_available, cv, np, read_total
 
 
 class VisionTests(unittest.TestCase):
@@ -65,6 +65,22 @@ class VisionTests(unittest.TestCase):
         for balance in [75056] * 3 + [None] + [0] * 4:
             counter.observe(balance)
         self.assertEqual((counter.increases, counter.gained), (1, 11038))
+
+    def test_primary_arrows(self):
+        hud = np.zeros((76, 64, 3), np.uint8)
+        hud[[7, 70], 5:57] = 180
+        self.assertIsNone(arrows_available(hud))
+        white = (255, 255, 255)
+        cv.ellipse(hud, (46, 55), (5, 9), 0, 0, 360, white, 2)
+        self.assertFalse(arrows_available(hud))
+        # 10, then 1, then an obscured slot.
+        cv.line(hud, (31, 46), (31, 64), white, 2)
+        cv.line(hud, (27, 64), (35, 64), white, 2)
+        self.assertTrue(arrows_available(hud))
+        hud[42:69] = np.roll(hud[42:69], 15, axis=1)
+        self.assertTrue(arrows_available(hud))
+        hud[7] = 0
+        self.assertIsNone(arrows_available(hud))
 
     def test_empty_hud(self):
         with patch("vision.subprocess.run") as run:

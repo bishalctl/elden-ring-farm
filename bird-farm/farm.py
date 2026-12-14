@@ -5,7 +5,7 @@ from pathlib import Path
 import terrain
 from controller import PadSession
 from runctl import clock
-from vision import capture, cv, engine, np, read_total
+from vision import arrows_available, capture, cv, engine, np, read_total
 
 DATA = Path(__file__).parent / "calibration"
 
@@ -347,6 +347,19 @@ def stationary(frames):
     return round(dx / 0.89), round(dy / 0.9)
 
 
+def check_arrows(s):
+    """Require two matching reads before authorizing another shot."""
+    previous = None
+    for _ in range(4):
+        s.check()
+        available = arrows_available(capture(s.target, 32, 642, 32, 38, 2))
+        if available is not None and available == previous:
+            return available
+        previous = available
+        s.wait(0.04)
+    return None
+
+
 def follow_up(s, fire):
     frames = []
     for _ in range(5):
@@ -355,6 +368,9 @@ def follow_up(s, fire):
         s.wait(0.07)
     offset = stationary(frames)
     if offset is None:
+        return fire, (0, 0)
+    if not check_arrows(s):
+        log("No arrows confirmed in the first slot. Skipping retry.")
         return fire, (0, 0)
     log("stationary bird, retrying once")
     if any(offset):
@@ -440,6 +456,13 @@ def back(s, offset):
 
 
 def cycle(s, cmd):
+    # Rest can refill the equipped stack from storage. Check again at Grace
+    # before every departure, including the first one.
+    available = check_arrows(s)
+    require(
+        available is not None, "Cannot read the first arrow slot. Check arrows and HUD at Grace."
+    )
+    require(available, "Out of arrows in the first slot. Restock at Grace before restarting.")
     offset, _ = approach(s)
     scope(s)
     fire = fire_when_clear(s)

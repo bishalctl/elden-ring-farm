@@ -19,6 +19,8 @@ Run these commands in the folder containing this guide. The runner uses local Op
 
 Use `./bird farm --loops 10` for a count or `./bird farm --minutes 120` for a time limit. The current attempt finishes at the limit. The default is one attempt. Supervise it. Initial movement is timed, so frame stalls, equipment changes, camera settings, obscured terrain or a changed starting position may cause failure or a fall. It cannot retrieve dropped runes. For an unexpected stop, check the character before restarting.
 
+Both runners check the **first arrow slot** after resting, before leaving Grace. Keep its count visible. If the slot is empty or unreadable, the farm stops at Grace and asks you to check your arrows. It skips a follow-up shot if it cannot confirm arrows remain, then returns to Grace so the equipped stack can refill from storage. The HUD count covers the equipped stack only. The farm never switches to the second slot or assumes a reserve quantity.
+
 The calibration directory contains reference crops, terrain feature descriptors and normalized patrol samples from this machine. Live runs keep images in memory. Both modes require Hyprland, grim, Tesseract and keyboard read access. The keyboard runner also requires working ydotoold. It uses W/S for movement, E to rest, Q to leave and the right and left mouse buttons to scope and draw.
 
 ## Controller mode

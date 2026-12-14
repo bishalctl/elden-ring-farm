@@ -122,6 +122,46 @@ def engine():
     return cmd + ["--psm", "7", "-c", "tessedit_char_whitelist=0123456789"]
 
 
+def arrows_available(hud):
+    """Check the primary slot only. Return None if its frame or count is unclear."""
+    if hud.shape != (76, 64, 3):
+        raise ValueError("Expected a 64x76 primary arrow slot.")
+    # Gold horizontal frame lines persist even as the terrain behind them changes.
+    white = hud.min(axis=2)
+    for y in (7, 70):
+        if (white[y - 2 : y + 3, 5:57] > 90).sum(axis=1).max() < 30:
+            return None
+
+    # The two right-aligned digits are 15 px apart. Ignore the small bright
+    # fragments of the arrow icon above and to the left of the count.
+    digits = (white[43:68, 21:56] > 145).astype("uint8")
+    _, labels, stats, _ = cv.connectedComponentsWithStats(digits)
+    glyphs = sorted(
+        (x, y, w, h, i)
+        for i, (x, y, w, h, area) in enumerate(stats[1:], 1)
+        if 17 <= h <= 23 and 6 <= w <= 15 and area >= 40
+    )
+    if len(glyphs) not in (1, 2):
+        return None
+    x, y, w, h, i = glyphs[-1]
+    if not 29 <= x + w <= 34:
+        return None
+    if len(glyphs) == 2:
+        # A trailing zero in 10, 20, etc. is still usable ammunition.
+        return True if 13 <= x - glyphs[0][0] <= 18 else None
+
+    # Only zero has a clear opening extending almost the full glyph height.
+    # Test for a continuous gap between strokes so thin edges may be broken.
+    mask = labels[y : y + h, x : x + w] == i
+    gap = (
+        ~mask
+        & np.maximum.accumulate(mask, axis=1)
+        & np.maximum.accumulate(mask[:, ::-1], axis=1)[:, ::-1]
+    )
+    longest = cv.connectedComponentsWithStats(gap.astype("uint8"))[2][1:, cv.CC_STAT_HEIGHT]
+    return int(longest.max(initial=0)) < 0.70 * h
+
+
 def read_total(hud, cmd):
     """Read white numerals only when the HUD border and glyphs look intact."""
     image = cv.cvtColor(hud, cv.COLOR_BGR2GRAY)

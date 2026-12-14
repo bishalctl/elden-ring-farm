@@ -273,6 +273,47 @@ class RunnerTests(unittest.TestCase):
             farm.run(Mock(), loops=len(totals))
             self.assertEqual(farm.cycle.call_count, len(totals))
 
+    def test_stop_at_grace_before_departure_when_empty_or_unclear(self):
+        for readings in ([False, False], [None] * 4, [True, False, True, False]):
+            s = Mock()
+            with (
+                patch.object(farm, "capture") as capture,
+                patch.object(farm, "arrows_available", side_effect=readings),
+                patch.object(farm, "approach") as approach,
+                self.assertRaisesRegex(RuntimeError, "arrow"),
+            ):
+                farm.cycle(s, Mock())
+            approach.assert_not_called()
+            s.tap.assert_not_called()
+            capture.assert_called_with(s.target, 32, 642, 32, 38, 2)
+
+    def test_last_arrow_suppresses_retry_and_allows_return(self):
+        for available in (False, None, True):
+            s = Mock()
+            with (
+                patch.object(farm, "gap"),
+                patch.object(farm, "stationary", return_value=(2, 3)),
+                patch.object(farm, "check_arrows", return_value=available),
+                patch.object(farm, "zoom_crop", return_value=True),
+                patch.object(farm, "hit", return_value=True),
+            ):
+                result = farm.follow_up(s, 42)
+            if available:
+                s.tap.assert_called_once_with("left", 1.25)
+            else:
+                self.assertEqual(result, (42, (0, 0)))
+                s.turn.assert_not_called()
+                s.tap.assert_not_called()
+
+    def test_rest_can_refill_before_next_departure(self):
+        s = Mock()
+        with (
+            patch.object(farm, "capture"),
+            patch.object(farm, "arrows_available", side_effect=[False, False, None, True, True]),
+        ):
+            self.assertFalse(farm.check_arrows(s))
+            self.assertTrue(farm.check_arrows(s))
+
     def test_misses_and_recovery(self):
         self.simulate([100, 100, 200, 200, 300])
         with self.assertRaisesRegex(RuntimeError, "Three resets"):

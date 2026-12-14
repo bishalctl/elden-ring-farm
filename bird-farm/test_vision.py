@@ -82,6 +82,19 @@ class VisionTests(unittest.TestCase):
         hud[7] = 0
         self.assertIsNone(arrows_available(hud))
 
+    def test_arrow_spacing_uses_centers_for_wide_four_and_narrow_one(self):
+        hud = np.zeros((76, 64, 3), np.uint8)
+        hud[[7, 70], 5:57] = 180
+        hud[46:66, 33:35] = 255
+        hud[57:59, 24:38] = 255
+        hud[46:66, 46:49] = 255
+        hud[64:66, 43:52] = 255
+        self.assertTrue(arrows_available(hud))
+        # A mark well outside the tens position cannot authorize a shot.
+        hud[43:68, 21:39] = 0
+        hud[46:66, 21:28] = 255
+        self.assertIsNone(arrows_available(hud))
+
     def test_faint_stroke_in_fifty_is_not_zero(self):
         hud = np.zeros((76, 64, 3), np.uint8)
         hud[[7, 70], 5:57] = 180

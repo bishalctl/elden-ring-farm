@@ -154,7 +154,10 @@ def arrows_available(hud):
         return None
     if len(glyphs) == 2:
         # A trailing zero in 10, 20, etc. is still usable ammunition.
-        return True if 13 <= x - glyphs[0][0] <= 18 else None
+        # Compare centers because a narrow 1 can start 19 px after a wide 4.
+        left, _, width, _, _ = glyphs[0]
+        spacing = (x + w / 2) - (left + width / 2)
+        return True if 13 <= spacing <= 18 else None
 
     # Only zero has a clear opening extending almost the full glyph height.
     # Test for a continuous gap between strokes so thin edges may be broken.

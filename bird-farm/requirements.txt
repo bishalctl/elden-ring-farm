@@ -1,0 +1,3 @@
+evdev-binary==2.0.0
+numpy==2.5.5
+opencv-python-headless==5.1.0.95

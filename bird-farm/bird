@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -eu
+cd -- "$(dirname -- "$0")"
+if [ ! -x .venv/bin/python ]; then
+    uv venv --python python3 .venv
+fi
+if ! .venv/bin/python -c 'import evdev, importlib.util as u; assert u.find_spec("cv2") and u.find_spec("numpy")' 2>/dev/null; then
+    uv pip install --python .venv/bin/python -r requirements.txt
+fi
+if [[ "${1-}" == watch || "${1-}" == farm ]] && [ ! -f .venv/tessdata/eng.traineddata ]; then
+    mkdir -p .venv/tessdata
+    model=$(mktemp .venv/tessdata/eng.XXXXXX)
+    trap 'rm -f "$model"' EXIT
+    curl -fsSL --max-time 30 https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata -o "$model"
+    echo "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  $model" | sha256sum -c -
+    mv "$model" .venv/tessdata/eng.traineddata
+fi
+exec .venv/bin/python bird.py "$@"

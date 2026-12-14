@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+route.json
+.route-*
+.ruff_cache/
+.samples/
+.farm/
+STOP
+
+farm-*.log
+*.py[cod]
+*.log
+.env
+.env.*
+.pytest_cache/

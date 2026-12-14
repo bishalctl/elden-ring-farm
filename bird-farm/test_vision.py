@@ -1,0 +1,90 @@
+import unittest
+from unittest.mock import patch
+
+import bird
+import grace
+from vision import Counter, Patrol, cv, np, read_total
+
+
+class VisionTests(unittest.TestCase):
+    def test_second_monitor_is_read_only(self):
+        monitor = {
+            "id": 0,
+            "activeWorkspace": {"id": 1},
+            "specialWorkspace": {"id": 0},
+            "focused": False,
+        }
+        game = {
+            "class": "steam_app_1245620",
+            "title": "ELDEN RING™",
+            "mapped": True,
+            "fullscreen": 2,
+            "hidden": False,
+            "monitor": 0,
+            "workspace": {"id": 1},
+            "at": [1600, 0],
+            "size": [2048, 1152],
+            "address": "0x1",
+        }
+        answers = {"activewindow": {}, "clients": [game], "monitors": [monitor]}
+        with patch.object(grace, "query", side_effect=answers.get):
+            target = grace.visible_game()
+            self.assertEqual(target, ("0x1", (1600, 0), (2048, 1152)))
+            with self.assertRaises(RuntimeError):
+                grace.check(target)
+            monitor["activeWorkspace"]["id"] = 2
+            self.assertIsNone(grace.visible_game())
+
+    def test_two_runs(self):
+        counter = Counter()
+        for value in [64018, None, 77263, None, 90508]:
+            for _ in range(4):
+                counter.observe(value)
+        self.assertEqual((counter.increases, counter.gained), (2, 26490))
+
+    def test_no_input_access(self):
+        import tempfile
+
+        with (
+            tempfile.TemporaryDirectory() as runtime,
+            patch.dict("os.environ", XDG_RUNTIME_DIR=runtime),
+            patch("sys.argv", ["bird", "watch"]),
+            patch("bird.devices") as devices,
+            patch("vision.watch") as run,
+        ):
+            bird.main()
+            run.assert_called_once()
+            devices.assert_not_called()
+
+    def test_count_confirmed_increases(self):
+        counter = Counter()
+        for balance in [64018] * 3 + [None, 64099, 64888, 75056, None, 75056, 75056]:
+            counter.observe(balance)
+        self.assertEqual(counter.gained, 0)
+        self.assertIn("11,038", counter.observe(75056))
+        for balance in [75056] * 3 + [None] + [0] * 4:
+            counter.observe(balance)
+        self.assertEqual((counter.increases, counter.gained), (1, 11038))
+
+    def test_empty_hud(self):
+        with patch("vision.subprocess.run") as run:
+            self.assertIsNone(read_total(np.zeros((160, 360, 3), np.uint8), []))
+            run.assert_not_called()
+
+    def test_patrol(self):
+        for blocked in [True, False]:
+            detector = Patrol()
+            view = np.full((240, 600, 3), 200, np.uint8)
+            if blocked:
+                for x in range(101, 160, 10):
+                    view[:, x : x + 5] = 50
+            for i in range(10):
+                self.assertFalse(detector.observe(view, i * 0.5))
+            cues = []
+            for j in range(6):
+                moved = view.copy()
+                cv.rectangle(moved, (100 + j, 80), (160 + j, 160), (70, 70, 70), -1)
+                cues.append(detector.observe(moved, 5 + j * 0.2))
+            self.assertEqual(sum(cues), int(not blocked))
+            self.assertFalse(detector.observe(np.zeros_like(view), 7))
+            self.assertEqual(detector.streak, 0)

@@ -1,0 +1,220 @@
+"""Vision for a stationary camera at Palace Approach Ledge-Road."""
+
+import ctypes
+import shutil
+import subprocess
+import time
+import zlib  # noqa: F401 -- load the interpreter's libz first on NixOS
+from collections import deque
+from pathlib import Path
+
+import grace
+
+# Wheel dependencies live outside the normal dynamic loader search path on NixOS.
+if shutil.which("gcc"):
+    runtime = subprocess.check_output(["gcc", "-print-file-name=libstdc++.so.6"], text=True).strip()
+    if runtime.startswith("/"):
+        ctypes.CDLL(runtime)
+
+import cv2 as cv
+import numpy as np
+
+cv.setNumThreads(1)
+
+
+def capture(target, x, y, width, height, scale):
+    """Crop in coordinates of a 1280x720 reference view."""
+    if grace.visible_game() != target:
+        raise RuntimeError("Game view changed. Stopped.")
+    _, (left, top), (w, h) = target
+    if abs(w / h - 16 / 9) > 0.02:
+        raise RuntimeError("Use a 16:9 game viewport for the HUD detector.")
+    box = f"{left + round(x * w / 1280)},{top + round(y * h / 720)} {round(width * w / 1280)}x{round(height * h / 720)}"
+    frame = subprocess.check_output(
+        ["grim", "-s", str(scale * 1280 / w), "-g", box, "-t", "ppm", "-"], timeout=2
+    )
+    if grace.visible_game() != target:
+        raise RuntimeError("Game view changed. Stopped.")
+    im = cv.imdecode(np.frombuffer(frame, np.uint8), cv.IMREAD_COLOR)
+    if im is None:
+        raise RuntimeError("Could not decode the game view.")
+    return cv.resize(im, (width * scale, height * scale))
+
+
+class Patrol:
+    """Estimate where a moving dark silhouette is visible against the red lake."""
+
+    def __init__(self):
+        self.history = deque()
+        self.previous = None
+        self.streak = 0
+        self.last_cue = -100
+        self.box = None
+
+    def observe(self, image, now):
+        red = cv.GaussianBlur(image[:, :, 2], (5, 5), 0)
+        if self.history:
+            diff = cv.absdiff(red, self.history[-1][1])
+            if (diff > 24).mean() > 0.19 or np.median(diff) > 10:
+                self.history.clear()
+                self.streak = 0
+                self.previous = None
+        while self.history and self.history[0][0] < now - 20:
+            self.history.popleft()
+        if not self.history or now - self.history[-1][0] >= 0.45:
+            self.history.append((now, red))
+        if len(self.history) < 6:
+            return False
+        # The second brightest sample suppresses momentary reflections and retains
+        # foreground branches when the bird passes behind them.
+        hi = np.zeros_like(red)
+        background = hi
+        for _, sample in self.history:
+            background = cv.max(background, cv.min(hi, sample))
+            hi = cv.max(hi, sample)
+        dark = cv.threshold(cv.subtract(background, red), 32, 255, cv.THRESH_BINARY)[1]
+        dark = cv.morphologyEx(dark, cv.MORPH_OPEN, np.ones((4, 4), np.uint8))
+        blobs = cv.dilate(dark, np.ones((8, 8), np.uint8))
+        stats = cv.connectedComponentsWithStats(blobs)[2][1:]
+        self.box = None
+        for x, y, w, h, area in sorted(stats, key=lambda s: -int(s[-1])):
+            if not (1200 <= area <= 17000 and 29 <= w <= 155 and 45 <= h <= 185):
+                continue
+            patch = background[y : y + h, x : x + w]
+            # A high fraction of persistent dark pixels indicates tree cover.
+            if (patch < 101).mean() > 0.125 or np.median(patch) < 150:
+                continue
+            if (dark[y : y + h, x : x + w] > 0).mean() < 0.23:
+                continue
+            self.box = (x, y, w, h)
+            break
+        if self.box is None:
+            self.streak = 0
+            self.previous = None
+            return False
+        x, y, w, h = self.box
+        center = (x + w / 2, y + h / 2)
+        if (
+            self.previous
+            and abs(center[0] - self.previous[0]) < 32
+            and abs(center[1] - self.previous[1]) < 32
+        ):
+            self.streak += 1
+        else:
+            self.streak = 1
+        self.previous = center
+        if self.streak == 3 and now - self.last_cue > 10:
+            self.last_cue = now
+            return True
+        return False
+
+
+def engine():
+    binary = shutil.which("tesseract")
+    if not binary:
+        binary = next(iter(sorted(Path("/nix/store").glob("*-tesseract-*/bin/tesseract"))), None)
+    if not binary:
+        raise RuntimeError("Tesseract is required for reading runes.")
+    data = Path(__file__).resolve().parent / ".venv/tessdata"
+    cmd = [str(binary), "stdin", "stdout"]
+    if (data / "eng.traineddata").is_file():
+        cmd += ["--tessdata-dir", str(data)]
+    return cmd + ["--psm", "7", "-c", "tessedit_char_whitelist=0123456789"]
+
+
+def read_total(hud, cmd):
+    """Read white numerals only when the HUD border and glyphs look intact."""
+    image = cv.cvtColor(hud, cv.COLOR_BGR2GRAY)
+    if image.shape != (160, 360):
+        raise ValueError("Expected a 360x160 HUD crop.")
+    if any((image[80:120, x : x + 7] > 145).sum() < 28 for x in (26, 290)):
+        return None
+    digits = cv.threshold(image[84:119, 91:282], 140, 255, cv.THRESH_BINARY)[1]
+    x, y, w, h = cv.boundingRect(digits)
+    if not (17 <= h <= 26 and 181 <= x + w <= 187 and w >= 6):
+        return None
+    # One connected component per digit in this HUD font. Reject truncated OCR.
+    stats = cv.connectedComponentsWithStats(digits)[2][1:]
+    count = sum(16 <= s[3] <= 26 and 5 <= s[2] <= 17 for s in stats)
+    if not 1 <= count <= 10 or count != len(stats):
+        return None
+    text = cv.resize(255 - digits[y : y + h, x : x + w], None, fx=3, fy=3)
+    text = cv.copyMakeBorder(text, 20, 20, 20, 20, cv.BORDER_CONSTANT, value=255)
+    out = subprocess.run(
+        cmd,
+        input=cv.imencode(".png", text)[1].tobytes(),
+        capture_output=True,
+        timeout=2,
+        check=True,
+    )
+    value = out.stdout.strip()
+    if len(value) == count and value.isdigit():
+        return int(value)
+    return None
+
+
+class Counter:
+    def __init__(self):
+        self.recent = deque(maxlen=3)
+        self.total = None
+        self.gained = 0
+        self.increases = 0
+
+    def observe(self, value):
+        self.recent.append(value)
+        if (
+            value is None
+            or len(self.recent) < 3
+            or len(set(self.recent)) != 1
+            or value == self.total
+        ):
+            return None
+        last, self.total = self.total, value
+        if last is None:
+            return f"Starting balance {value:,}"
+        if value < last:
+            return f"Balance dropped to {value:,}. Counting from here."
+        self.gained += value - last
+        self.increases += 1
+        return f"+{value - last:,} runes  ·  balance {value:,}  ·  gained {self.gained:,}"
+
+
+def notify(message):
+    print(message, flush=True)
+    if shutil.which("notify-send"):
+        subprocess.Popen(
+            ["notify-send", "-t", "2600", "Palace Approach", message],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def watch():
+    cmd = engine()
+    print(
+        "Watching for Elden Ring. Ctrl+C stops. Fullscreen on a second monitor works.",
+        flush=True,
+    )
+    target = None
+    deadline = time.monotonic() + 180
+    while not target:
+        target = grace.visible_game()
+        if time.monotonic() > deadline:
+            raise RuntimeError("Timed out waiting for Elden Ring.")
+        time.sleep(0.1)
+    counter, patrol = Counter(), Patrol()
+    next_read = 0
+    try:
+        while grace.visible_game() == target:
+            start = time.monotonic()
+            view = capture(target, 360, 20, 600, 240, 1)
+            if patrol.observe(view, start):
+                notify("Possible opening by the tree. Check the bird.")
+            if start >= next_read:
+                message = counter.observe(read_total(capture(target, 1100, 640, 180, 80, 2), cmd))
+                if message:
+                    notify(message)
+                next_read = start + 0.55
+            time.sleep(max(0, start + 0.18 - time.monotonic()))
+    finally:
+        print(f"Stopped. {counter.increases} stable increases, {counter.gained:,} runes gained.")

@@ -1,10 +1,11 @@
-"""Hyprland foreground checks and a small local visual check for the Grace menu."""
+"""Hyprland window guards and visual checks for the Grace menu."""
 
 import json
 import os
 import socket
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 
 def query(command):
@@ -30,7 +31,7 @@ def window():
 
 
 def visible_game():
-    """Read-only watcher only. Replay must always use window() and check()."""
+    """Locate the capture area. Input sessions also apply their own view guard."""
     focused = window()
     if focused:
         return focused
@@ -92,3 +93,53 @@ def matches(reference, frame):
 def require_menu(target, reference):
     if not matches(reference, sample(target)):
         raise RuntimeError("Grace menu did not match. Check position, highlighted row and HUD.")
+
+
+class FullscreenView(NamedTuple):
+    target: tuple
+    monitor: int
+    workspace: int
+    pid: int
+    scale: float
+
+
+def fullscreen_game():
+    """Require a single unobscured fullscreen game, even if it has focus."""
+    monitors = {m["id"]: m for m in query("monitors")}
+    clients = query("clients")
+    matches = []
+    for w in clients:
+        target = game(w)
+        if not target or not w["mapped"] or w["hidden"] or w["fullscreen"] != 2:
+            continue
+        m = monitors.get(w["monitor"])
+        if not m or m.get("disabled") or not m.get("dpmsStatus", True):
+            continue
+        workspace = w["workspace"]["id"]
+        if m["activeWorkspace"]["id"] != workspace or m["specialWorkspace"]["id"]:
+            continue
+        _, pos, (width, height) = target
+        if (
+            not w.get("visible", True)
+            or pos != (m["x"], m["y"])
+            or (width, height) != tuple(round(m[k] / m["scale"]) for k in ("width", "height"))
+            or height <= 0
+            or abs(width / height - 16 / 9) > 0.02
+            or (m["focused"] and window() != target)
+        ):
+            continue
+        if any(
+            other is not w
+            and other["monitor"] == m["id"]
+            and other["mapped"]
+            and not other["hidden"]
+            and other.get("visible", True)
+            and (
+                other.get("pinned")
+                or (other["workspace"]["id"] == workspace and other.get("allowedOverFullscreen"))
+            )
+            for other in clients
+        ):
+            continue
+        matches.append(FullscreenView(target, m["id"], workspace, w["pid"], m["scale"]))
+    return matches[0] if len(matches) == 1 else None

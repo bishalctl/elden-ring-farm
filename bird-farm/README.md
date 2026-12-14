@@ -4,7 +4,7 @@
 
 ## Screen-guided loop
 
-Run these commands in the folder containing this guide. The runner uses local OpenCV, Tesseract and keyboard/mouse input through ydotool. It makes no model or API calls. The launcher installs missing Python packages and fetches a checksum-verified English OCR model on first use.
+Run these commands in the folder containing this guide. The runner uses local OpenCV and Tesseract. The default foreground mode sends keyboard and mouse input through ydotool. [Controller mode](#controller-mode) uses a virtual Xbox gamepad. It makes no model or API calls. The launcher installs missing Python packages and fetches a checksum-verified English OCR model on first use.
 
 ```sh
 ./bird check
@@ -19,7 +19,30 @@ Run these commands in the folder containing this guide. The runner uses local Op
 
 Use `./bird farm --loops 10` for a count or `./bird farm --minutes 120` for a time limit. The current attempt finishes at the limit. The default is one attempt. Supervise it. Initial movement is timed, so frame stalls, equipment changes, camera settings, obscured terrain or a changed starting position may cause failure or a fall. It cannot retrieve dropped runes. For an unexpected stop, check the character before restarting.
 
-The calibration directory contains reference crops, terrain feature descriptors and normalized patrol samples from this machine. Live runs keep images in memory. The runner requires Hyprland, grim, working ydotoold, Tesseract and keyboard read access. It uses W/S for movement, E to rest, Q to leave and the right and left mouse buttons to scope and draw.
+The calibration directory contains reference crops, terrain feature descriptors and normalized patrol samples from this machine. Live runs keep images in memory. Both modes require Hyprland, grim, Tesseract and keyboard read access. The keyboard runner also requires working ydotoold. It uses W/S for movement, E to rest, Q to leave and the right and left mouse buttons to scope and draw.
+
+## Controller mode
+
+Use the same location, equipment and HUD as above. The virtual gamepad requires write access to `/dev/uinput`. Run `./bird check` to check access. You can leave the physical controller disconnected. Controller mode works without ydotoold.
+
+1. Put Elden Ring fullscreen on either 16:9 display **before arming**. Keep the whole game visible, including the compass and rune counter. Leave the character near Grace or in its menu.
+2. On your work display, run a one-attempt check and briefly hold **F8**. You can keep focus on that display.
+
+   ```sh
+   ./bird farm --controller --background --loops 1
+   ```
+
+3. Confirm the return to Grace and the reported rune gain. For a timed session, run the following command and arm again with **F8**.
+
+   ```sh
+   ./bird farm --controller --background --minutes 180
+   ```
+
+**F10 stops from either display.** After an F10 stop, check the character, return to Grace and add `--resume` to the command before arming again. Switching away from the game's workspace, opening a special workspace over it, moving or resizing the game, or leaving fullscreen stops background play. Keep overlays and notifications off the game. Hyprland's window information cannot detect every obstruction. Omit `--background` for a controller run that requires focus. Background mode requires `--controller`.
+
+The runner reads keyboard hotkeys without grabbing them. It sends only gamepad events, leaves focus alone and never moves the desktop pointer. **Gamepad events are global.** Other applications may respond, including apps with gamepad shortcuts or controller-to-mouse mappings. Close those apps or disable those mappings first. Keep the physical pad idle. Wine or Steam Input may assign the virtual pad to another player, and some configurations pause or ignore input while unfocused.
+
+The default Xbox layout uses Y to rest, B to leave, LB to scope and RB to draw. Camera speed, stick settings and frame rate affect calibration. The runner checks the downward terrain view before leaving Grace and returning from the ledge. It aligns the tree with short stick movements before the crossing, shifts the patrol search area with the tree, and checks the scope again before the 1.25-second draw. It uses the same post-reset rune checks as the keyboard runner. Supervise each run.
 
 ## Read-only watcher
 

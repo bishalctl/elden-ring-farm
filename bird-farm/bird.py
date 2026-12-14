@@ -109,19 +109,32 @@ def down(keyboards, code):
     return hotkeys.pressed(keyboards, code)
 
 
-def arm(keyboards, location="the open Grace menu"):
-    print(f"Focus Elden Ring at {location}. Hold F8 briefly to begin. F10 stops.", flush=True)
+def arm(keyboards, location="the open Grace menu", *, background=False, stop_check=None):
+    locate = grace.fullscreen_game if background else grace.window
+    action = "Keep Elden Ring visible fullscreen" if background else "Focus Elden Ring"
+    print(f"{action} at {location}. Hold F8 briefly to begin. F10 stops.", flush=True)
+
+    def check_stop():
+        if stop_check:
+            stop_check(keyboards, arming=True)
+        elif down(keyboards, E.KEY_F10):
+            raise RuntimeError("Cancelled.")
+
     deadline = clock() + 180
     while clock() < deadline:
-        if down(keyboards, E.KEY_F10):
-            raise RuntimeError("Cancelled.")
+        check_stop()
         if down(keyboards, E.KEY_F8):
-            target = grace.window()
+            target = locate()
             if target:
                 while down(keyboards, E.KEY_F8):
-                    guard(keyboards, target)
+                    check_stop()
+                    if locate() != target:
+                        raise RuntimeError("Game view changed while arming.")
                     time.sleep(0.01)
+                check_stop()
                 return target
+            if background:
+                raise RuntimeError("Keep the game visible fullscreen on a 16:9 monitor.")
         time.sleep(0.025)
     raise RuntimeError("Start timed out.")
 
@@ -361,6 +374,14 @@ def main():
     farm_parser = commands.add_parser(
         "farm", help="Run the local vision loop at Palace Approach Ledge-Road"
     )
+    farm_parser.add_argument(
+        "--controller", action="store_true", help="Use a virtual Xbox gamepad via /dev/uinput"
+    )
+    farm_parser.add_argument(
+        "--background",
+        action="store_true",
+        help="Allow visible fullscreen play without focus (requires --controller)",
+    )
     bound = farm_parser.add_mutually_exclusive_group()
     bound.add_argument("--loops", type=int, help="Number of attempts (default 1)")
     bound.add_argument(
@@ -387,6 +408,8 @@ def main():
         sub.add_argument("--loops", type=int, default=10 if sub == practice_parser else 1)
     args = parser.parse_args()
     if args.cmd == "farm":
+        if args.background and not args.controller:
+            parser.error("--background requires --controller.")
         if args.minutes is None and args.loops is None:
             args.loops = 1
         if any(n is not None and n < 1 for n in (args.minutes, args.loops)):
@@ -425,20 +448,35 @@ def main():
             return
         if args.cmd == "farm":
             from farm import run
-            from runctl import STOP, Session
+            from runctl import STOP, Session, check_stop
 
             if STOP.exists() and not args.resume:
                 raise RuntimeError("F10 stop active. Return to Grace and add --resume when ready.")
-            if not shutil.which("ydotool"):
+            if not args.controller and not shutil.which("ydotool"):
                 raise RuntimeError("Install ydotool and start ydotoold.")
             print(
                 "Steam prohibits gameplay automation. Account penalties and rune loss are possible."
             )
-            target = arm(groups["keyboard"], "Palace Approach Ledge-Road, on the path near Grace")
+            if args.controller:
+                print("Gamepad events are global. Close other apps that respond to controllers.")
+            keys = groups["keyboard"]
+            target = arm(
+                keys,
+                "Palace Approach Ledge-Road, on the path near Grace",
+                background=args.background,
+                stop_check=check_stop,
+            )
             if args.resume:
                 STOP.unlink(missing_ok=True)
-            with Session(target, groups["keyboard"]) as session:
-                run(session, args.loops, args.minutes)
+            if args.controller:
+                from controller import PadSession, create_pad
+
+                pad = stack.enter_context(contextlib.closing(create_pad()))
+                session = stack.enter_context(PadSession(target, keys, pad, args.background))
+                session.wait(1.5)  # Allow Wine to discover the virtual device.
+            else:
+                session = stack.enter_context(Session(target, keys))
+            run(session, args.loops, args.minutes)
             return
         if args.cmd == "play":
             print("Steam prohibits automation. Offline status and permission cannot be verified.")

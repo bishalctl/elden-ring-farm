@@ -1,0 +1,360 @@
+"""Controller tests with synthetic windows, hotkeys, frames and uinput devices."""
+
+import errno
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
+
+from evdev import ecodes as E
+
+import bird
+import controller
+import farm
+import grace
+import runctl
+from controller import PadSession
+from vision import np
+
+TARGET = ("0x42", (0, 0), (1600, 900))
+VIEW = grace.FullscreenView(TARGET, 1, 2, 1234, 1.2)
+
+
+class VisibilityTests(unittest.TestCase):
+    def setUp(self):
+        self.monitor = {
+            "id": 1,
+            "activeWorkspace": {"id": 2},
+            "specialWorkspace": {"id": 0},
+            "focused": False,
+            "x": 0,
+            "y": 0,
+            "width": 1920,
+            "height": 1080,
+            "scale": 1.2,
+        }
+        self.game = {
+            "address": TARGET[0],
+            "at": [0, 0],
+            "size": [1600, 900],
+            "class": "steam_app_1245620",
+            "title": "ELDEN RING™",
+            "pid": 1234,
+            "hidden": False,
+            "mapped": True,
+            "visible": True,
+            "fullscreen": 2,
+            "monitor": 1,
+            "workspace": {"id": 2},
+        }
+        self.data = {"clients": [self.game], "monitors": [self.monitor], "activewindow": {}}
+        self.enterContext(patch.object(grace, "query", side_effect=self.data.get))
+
+    def test_focus_may_move_to_another_monitor_only_in_background(self):
+        self.assertEqual(grace.fullscreen_game(), VIEW)
+        PadSession(VIEW, [Mock()], Mock(), True).check_view()
+        with self.assertRaisesRegex(RuntimeError, "focus"):
+            PadSession(TARGET, [Mock()], Mock()).check_view()
+        self.monitor["focused"] = True
+        self.assertIsNone(grace.fullscreen_game())
+        self.data["activewindow"] = self.game
+        self.assertEqual(grace.fullscreen_game(), VIEW)
+        self.game["fullscreen"] = 0
+        self.assertIsNone(grace.fullscreen_game())
+
+    def test_hidden_moved_replaced_or_covered_game_stops(self):
+        s = PadSession(VIEW, [Mock()], Mock(), True)
+        for obj, variants in (
+            (
+                self.game,
+                {
+                    "hidden": True,
+                    "mapped": False,
+                    "visible": False,
+                    "fullscreen": 1,
+                    "class": "other",
+                    "title": "launcher",
+                    "address": "0x44",
+                    "pid": 1235,
+                    "at": [1, 0],
+                    "size": [1280, 720],
+                    "workspace": {"id": 1},
+                },
+            ),
+            (
+                self.monitor,
+                {
+                    "specialWorkspace": {"id": 4},
+                    "activeWorkspace": {"id": 3},
+                    "dpmsStatus": False,
+                    "disabled": True,
+                    "x": 1,
+                    "scale": 1.0,
+                },
+            ),
+        ):
+            for key, value in variants.items():
+                with (
+                    self.subTest(key=key),
+                    patch.dict(obj, {key: value}),
+                    self.assertRaises(RuntimeError),
+                ):
+                    s.check_view()
+        self.data["clients"].append(dict(self.game, title="overlay", pinned=True))
+        with self.assertRaises(RuntimeError):
+            s.check_view()
+
+    def test_workspace_change_and_wrong_aspect(self):
+        self.game["workspace"] = self.monitor["activeWorkspace"] = {"id": 9}
+        with self.assertRaises(RuntimeError):
+            PadSession(VIEW, [Mock()], Mock(), True).check_view()
+        self.game["size"] = [1600, 1000]
+        self.monitor["height"] = 1200
+        self.assertIsNone(grace.fullscreen_game())
+
+
+class OutputTests(unittest.TestCase):
+    def setUp(self):
+        self.pad = Mock()
+        self.keyboard = Mock()
+        self.keyboard.active_keys.return_value = []
+        self.s = PadSession(VIEW, [self.keyboard], self.pad, True)
+        self.enterContext(
+            patch.object(
+                runctl, "STOP", Path(self.enterContext(tempfile.TemporaryDirectory())) / "STOP"
+            )
+        )
+        self.enterContext(patch.object(runctl.select, "select", return_value=([], [], [])))
+        self.view = self.enterContext(patch.object(grace, "fullscreen_game", return_value=VIEW))
+        self.enterContext(
+            patch.object(runctl.subprocess, "run", side_effect=AssertionError("desktop output"))
+        )
+
+    def test_virtual_device_has_no_desktop_keys_or_relative_axes(self):
+        with patch.object(controller, "UInput") as create:
+            controller.create_pad()
+        capabilities = create.call_args.args[0]
+        self.assertEqual(set(capabilities), {E.EV_KEY, E.EV_ABS})
+        self.assertEqual(set(capabilities[E.EV_KEY]), bird.PAD_BUTTONS | {E.BTN_MODE})
+        self.assertEqual(set(dict(capabilities[E.EV_ABS])), bird.AXES)
+
+    def test_routing(self):
+        with self.s as s:
+            for key, code in (
+                ("e", E.BTN_Y),
+                ("q", E.BTN_B),
+                ("right", E.BTN_TL),
+                ("left", E.BTN_TR),
+            ):
+                s.tap(key, 0)
+                self.assertEqual(
+                    self.pad.write.call_args_list[-2:],
+                    [call(E.EV_KEY, code, 1), call(E.EV_KEY, code, 0)],
+                )
+            for key, axis, value in (
+                ("a", E.ABS_X, -32767),
+                ("d", E.ABS_X, 32767),
+                ("w", E.ABS_Y, -32767),
+                ("s", E.ABS_Y, 32767),
+            ):
+                s.tap(key, 0)
+                self.assertEqual(
+                    self.pad.write.call_args_list[-2:],
+                    [call(E.EV_ABS, axis, value), call(E.EV_ABS, axis, 0)],
+                )
+            with patch.object(s, "wait"):
+                s.turn(40, 0)
+                s.turn(0, -975)
+            self.assertFalse(hasattr(s, "emit"))
+
+    def test_f10_during_stick_motion(self):
+        with self.assertRaisesRegex(RuntimeError, "F10 stop"), self.s as s:
+            s.down("right")
+            s.down("left")
+            s.down("w")
+            self.keyboard.active_keys.side_effect = [[], [E.KEY_F10]]
+            s.stick(0.5, -0.5, 0.12)
+        self.assertTrue(runctl.STOP.exists())
+        self.assertFalse(self.s.held)
+        writes = self.pad.write.call_args_list
+        self.assertIn(call(E.EV_ABS, E.ABS_RX, 16384), writes)
+        final = {item.args[:2]: item.args[2] for item in writes}
+        self.assertTrue(final and all(v == 0 for v in final.values()))
+
+    def test_neutralize_on_lost_view_or_keyboard(self):
+        for failure in ("view", "keyboard"):
+            with self.subTest(failure=failure), self.assertRaises(RuntimeError), self.s as s:
+                s.down("right")
+                if failure == "view":
+                    self.view.return_value = None
+                else:
+                    self.keyboard.active_keys.side_effect = OSError(errno.ENODEV, "gone")
+                s.check()
+            self.assertIn(call(E.EV_KEY, E.BTN_TL, 0), self.pad.write.call_args_list)
+            self.pad.reset_mock()
+            self.view.return_value = VIEW
+
+    def test_stick_centered_after_interrupted_wait(self):
+        with (
+            patch.object(self.s, "wait", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.s.stick(0.75, 0, 0.15)
+        self.assertEqual(
+            self.pad.write.call_args_list[-2:],
+            [call(E.EV_ABS, E.ABS_RX, 0), call(E.EV_ABS, E.ABS_RY, 0)],
+        )
+
+
+class CLITests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(bird.os.environ, XDG_RUNTIME_DIR=directory))
+        self.enterContext(patch.object(runctl, "STOP", Path(directory) / "STOP"))
+        self.keyboard = Mock()
+        self.enterContext(patch.object(bird, "devices", return_value={"keyboard": [self.keyboard]}))
+        self.enterContext(patch.object(bird.shutil, "which", return_value=None))
+        self.enterContext(patch.object(grace, "fullscreen_game", return_value=VIEW))
+        self.enterContext(patch.object(runctl.select, "select", return_value=([], [], [])))
+        self.pad = self.enterContext(patch.object(controller, "create_pad"))
+        self.run = self.enterContext(patch.object(farm, "run"))
+        self.wait = self.enterContext(patch.object(PadSession, "wait"))
+
+    def launch(self, *args):
+        with patch.object(sys, "argv", ["bird", "farm", *args]):
+            bird.main()
+
+    def test_background_requires_pad(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.launch("--background")
+        self.pad.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_arms_without_focus_and_cleans_up(self):
+        self.keyboard.active_keys.return_value = []
+        with (
+            patch.object(bird, "down", side_effect=[True, True, False]) as key,
+            patch.object(grace, "window", side_effect=AssertionError("foreground guard")),
+        ):
+            self.launch("--controller", "--background", "--minutes", "180")
+        self.assertEqual(key.call_args_list, [call([self.keyboard], E.KEY_F8)] * 3)
+        session, loops, minutes = self.run.call_args.args
+        self.assertIsInstance(session, PadSession)
+        self.assertEqual((session.target, session.view, loops, minutes), (TARGET, VIEW, None, 180))
+        self.wait.assert_called_once_with(1.5)
+        self.pad.return_value.close.assert_called_once()
+
+    def test_f10_beats_f8_even_during_resume(self):
+        runctl.STOP.touch()
+        with self.assertRaisesRegex(RuntimeError, "F10 stop"):
+            self.launch("--controller", "--background")
+        self.keyboard.read.return_value = [SimpleNamespace(type=E.EV_KEY, code=E.KEY_F10, value=1)]
+        with (
+            patch.object(runctl.select, "select", return_value=([self.keyboard], [], [])),
+            self.assertRaisesRegex(RuntimeError, "F10 stop"),
+        ):
+            self.launch("--controller", "--background", "--resume")
+        self.assertTrue(runctl.STOP.exists())
+        self.pad.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_view_change_during_f8_prevents_device_creation(self):
+        self.keyboard.active_keys.return_value = [E.KEY_F8]
+        with (
+            patch.object(grace, "fullscreen_game", side_effect=[VIEW, None]),
+            self.assertRaisesRegex(RuntimeError, "changed while arming"),
+        ):
+            self.launch("--controller", "--background")
+        self.pad.assert_not_called()
+
+    def test_invalid_view_cannot_arm(self):
+        self.keyboard.active_keys.return_value = [E.KEY_F8]
+        with (
+            patch.object(grace, "fullscreen_game", return_value=None),
+            self.assertRaisesRegex(RuntimeError, "fullscreen"),
+        ):
+            self.launch("--controller", "--background")
+        self.pad.assert_not_called()
+
+    def test_pad_closes_on_failure(self):
+        with (
+            patch.object(bird, "arm", return_value=TARGET),
+            patch.object(grace, "window", return_value=TARGET),
+        ):
+            self.keyboard.active_keys.return_value = []
+            self.run.side_effect = RuntimeError("guard")
+            with self.assertRaisesRegex(RuntimeError, "guard"):
+                self.launch("--controller")
+        self.assertIsNone(self.run.call_args.args[0].view)
+        self.pad.return_value.close.assert_called_once()
+
+
+class FeedbackTests(unittest.TestCase):
+    def setUp(self):
+        self.s = Mock(spec=PadSession)
+        self.s.target = TARGET
+
+    def test_no_adjustment_or_draw_without_scope(self):
+        with (
+            patch.object(farm, "scoped", return_value=False),
+            self.assertRaisesRegex(RuntimeError, "fully open"),
+        ):
+            farm.scope(self.s)
+        self.s.aim.assert_not_called()
+        self.s.tap.assert_not_called()
+
+    def test_shifted_patrol_and_full_draw(self):
+        with (
+            patch.object(farm, "scoped", return_value=True),
+            patch.object(
+                farm,
+                "tree",
+                side_effect=[np.array([20, -100]), np.array([-80, -71]), np.array([-80, -71])],
+            ),
+            patch.object(farm, "phase", return_value=(10.53, 0.92, 0.11)),
+            patch.object(farm, "capture") as capture,
+            patch.object(farm, "zoom_crop", return_value=True),
+        ):
+            farm.scope(self.s)
+            farm.fire_when_clear(self.s)
+        self.s.aim.assert_called_once_with(102, -30)
+        capture.assert_any_call(TARGET, 581, 339, 229, 179, 1)
+        self.s.tap.assert_called_once_with("left", 1.25)
+
+    def test_drift_or_scope_loss_blocks_draw(self):
+        with (
+            patch.object(farm, "scoped", return_value=True),
+            patch.object(farm, "tree", side_effect=[(0, 0), farm.PAD_OFFSET]),
+            patch.object(farm, "phase", return_value=(10.53, 0.92, 0.11)),
+            patch.object(farm, "capture"),
+            patch.object(farm, "zoom_crop", return_value=False),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "drifted"):
+                farm.fire_when_clear(self.s)
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                farm.fire_when_clear(self.s)
+        self.s.tap.assert_not_called()
+
+    def test_unverified_edge_never_gets_a_forward_correction(self):
+        with (
+            patch.object(farm, "ridge", side_effect=RuntimeError("missing edge")),
+            self.assertRaisesRegex(RuntimeError, "missing edge"),
+        ):
+            farm.approach(self.s)
+        self.s.tap.assert_called_once_with("w", 1.50)
+
+    def test_return_requires_heading_and_terrain(self):
+        with (
+            patch.object(farm, "direction", return_value=591),
+            patch.object(farm, "compass_frame"),
+            patch.object(farm.terrain, "locate", return_value=("home", -10, 1, 592)),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "heading"):
+                farm.back(self.s, -25)
+            with self.assertRaisesRegex(RuntimeError, "return path"):
+                farm.back(self.s, 14)
+        self.s.tap.assert_not_called()

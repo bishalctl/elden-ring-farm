@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import terrain
+from controller import PadSession
 from runctl import clock
 from vision import capture, cv, engine, np, read_total
 
@@ -109,17 +110,21 @@ def tree(im):
     return np.median(good, axis=0)
 
 
-def align(s):
-    for _ in range(5):
+def align(s, goal=(0, 0)):
+    for _ in range(7 if isinstance(s, PadSession) else 5):
         im = s.frame()
         require(scoped(im), "Scope is not fully open")
-        dx, dy = tree(im)
+        dx, dy = tree(im) - goal
         log("tree offset", dx, dy)
         if max(abs(dx), abs(dy)) < 5:
             return im
         require(abs(dx) < 225 and abs(dy) < 370, "View too far off for correction")
-        s.turn(round(dx / 0.89), round(dy / 0.9))
-        s.wait(0.13)
+        if isinstance(s, PadSession):
+            s.aim(dx, dy)
+            s.wait(0.21)
+        else:
+            s.turn(round(dx / 0.89), round(dy / 0.9))
+            s.wait(0.13)
     raise RuntimeError("Aim did not settle")
 
 
@@ -156,14 +161,32 @@ def stand(s):
     require(menu(s.frame()), "Expected Palace Approach Ledge-Road menu")
     s.tap("q")
     s.wait(3.12)
+    if isinstance(s, PadSession):
+        s.stick(0, 1, 0.75)
+        s.wait(0.28)
     for _ in range(4):
         im = compass_frame(s)
         x = direction(im)
         require(abs(x - 592) <= 15, "Unexpected orientation at Grace")
         if abs(x - 592) <= 1:
             break
-        s.turn(round((x - 592) * 10), 0)
+        s.turn(round((x - 592) * (12.5 if isinstance(s, PadSession) else 10)), 0)
         s.wait(0.16)
+    if isinstance(s, PadSession):
+        # Analog pitch varies with the frame at release. Verify the actual
+        # position against the mapped rocks at the lower camera limit.
+        name, lateral, progress, west = terrain.locate(im)
+        log("west", direction(im), "terrain", name, lateral, progress, west)
+        require(
+            name == "home"
+            and prompt(im)
+            and abs(direction(im) - 592) <= 1
+            and abs(west - 592) <= 6
+            and -55 <= lateral <= 15
+            and -28 <= progress <= 20,
+            "Cannot verify starting position at Grace",
+        )
+        return im
     score, u, v = find(im[:470, :575, 1], GROUND)
     log("west", x, "path", round(score, 2), u, v)
     require(
@@ -187,7 +210,7 @@ def ridge(im):
 
 
 def approach(s):
-    s.tap("w", 1.545)
+    s.tap("w", 1.50 if isinstance(s, PadSession) else 1.545)
     s.turn(0, 1650)
     s.wait(0.9)
     x, y = ridge(s.frame())
@@ -200,11 +223,19 @@ def approach(s):
     return x, y
 
 
+# Move the patrol search with the tree. This leaves enough time for analog
+# feedback before the crossing instead of racing the draw with a stick pulse.
+PAD_OFFSET = (-82, -70)
+
+
 def scope(s):
-    s.turn(0, -975)
+    s.turn(0, -1040 if isinstance(s, PadSession) else -975)
     s.wait(0.26)
     s.down("right")
     s.wait(0.85)
+    if isinstance(s, PadSession):
+        align(s, PAD_OFFSET)
+        return
     s.turn(0, -210)
     s.wait(0.2)
     align(s)
@@ -236,15 +267,22 @@ def zoom_crop(im):
 
 
 def fire_when_clear(s):
+    dx, dy = 0, 0
+    if isinstance(s, PadSession):
+        im = s.frame()
+        require(scoped(im), "Scope is not fully open")
+        dx, dy = map(round, tree(im))
+        require(max(abs(dx - PAD_OFFSET[0]), abs(dy - PAD_OFFSET[1])) < 5, "Aim drifted")
     start = clock()
     while clock() - start < 37:
         s.check()
-        t, score, contrast = phase(capture(s.target, 661, 410, 229, 179, 1))
+        t, score, contrast = phase(capture(s.target, 661 + dx, 410 + dy, 229, 179, 1))
         if 10.48 < t < 11.05 and score > 0.69 and contrast > 0.045:
             log("crossing", round(t, 2), round(score, 2))
             # The measured crossing predicts the gap after a full draw and
             # ~1.67 s of flight. The offset includes the measured vertical drop.
-            s.turn(92, 78)
+            if not isinstance(s, PadSession):
+                s.turn(92, 78)
             s.wait(0.107)
             require(zoom_crop(gap(s)), "Scope changed before draw")
             s.tap("left", 1.25)
@@ -347,8 +385,13 @@ def fall(s, fire, correction):
             log("airborne", round(clock() - fire, 2))
             detected = True
             break
-    s.turn(0, -724)
-    s.wait(0.09)
+    if isinstance(s, PadSession):
+        # Keep the compass against the rock instead of the bright sky.
+        s.stick(0, 1, 0.65)
+        s.wait(0.25)
+    else:
+        s.turn(0, -724)
+        s.wait(0.09)
     return detected
 
 
@@ -366,9 +409,31 @@ def balance(s, cmd, seconds=3, minimum=0):
 
 
 def back(s, offset):
-    require(abs(direction(compass_frame(s)) - 591) <= 4, "Wrong direction for return")
+    im = compass_frame(s)
+    west = direction(im)
+    require(abs(west - 591) <= 4, "Wrong direction for return")
     # Cancel lateral drift on the safe leg back from the ledge.
-    s.turn(-round(max(-65, min(65, (offset - 14) * 1.2))), 0)
+    correction = -round(max(-65, min(65, (offset - 14) * 1.2)))
+    if isinstance(s, PadSession):
+        target = 591 - round(correction / 12.5)
+        for _ in range(3):
+            if abs(west - target) <= 1:
+                break
+            s.turn((west - target) * 12.5, 0)
+            s.wait(0.18)
+            im = compass_frame(s)
+            west = direction(im)
+        require(abs(west - target) <= 1, "Cannot confirm return heading")
+        name, _, progress, heading = terrain.locate(im)
+        require(
+            name in ("edge", "edge2") and 820 < progress < 1010 and abs(heading - west) <= 6,
+            "Cannot verify the return path",
+        )
+        s.tap("s", 1.57)
+        s.wait(0.75)
+        center_at_grace(s)
+        return
+    s.turn(correction, 0)
     s.wait(0.055)
     s.tap("s", 1.695)
     s.wait(0.075)
@@ -425,12 +490,18 @@ def acquire(s, im):
         require(not menu(s.frame()), "Could not leave Grace")
     s.turn(0, 1800)
     s.wait(0.65)
+    center_at_grace(s)
+
+
+def center_at_grace(s):
+    """Look down before entering. Recheck the mapped path after every step."""
     for _ in range(7):
         im = orient(s)
         name, x, y, west = terrain.locate(im)
         log("terrain", name, x, y, west)
         require(abs(west - 592) <= 6, "Terrain and compass disagree")
-        if name == "home" and prompt(im) and -55 <= x <= 15 and -28 <= y <= 20:
+        centered = abs(x + 20) <= (23 if isinstance(s, PadSession) else 35)
+        if name == "home" and prompt(im) and centered and -28 <= y <= 20:
             s.turn(0, -1100)
             s.wait(0.35)
             require(prompt(s.frame()), "Lost rest prompt")

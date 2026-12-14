@@ -20,11 +20,16 @@ def describe(im):
     mask[243:576, 494:778] = 0
     mask[395:580, 377:584] = 0
     gray = cv.createCLAHE(clipLimit=2.0).apply(im[:, :, 1])
-    kp, desc = cv.SIFT_create(nfeatures=0, contrastThreshold=0.04).detectAndCompute(gray, mask)
-    if desc is None:
+    # SIFT builds its scale pyramid before applying the mask. Restrict that
+    # work to the terrain with a border for features near the mask edges.
+    region = np.s_[64:640, 144:1152]
+    kp, desc = cv.SIFT_create(contrastThreshold=0.04).detectAndCompute(gray[region], mask[region])
+    if desc is None or not kp:
         raise RuntimeError("No stable terrain visible")
     keep = np.argsort([-k.response for k in kp])[:950]
-    return np.float32([kp[i].pt for i in keep]), desc[keep].astype("uint8")
+    points = np.float32([kp[i].pt for i in keep])
+    points += (region[1].start, region[0].start)
+    return points, desc[keep].astype("uint8")
 
 
 def compare(ref, live):

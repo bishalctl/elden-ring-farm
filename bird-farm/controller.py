@@ -6,7 +6,7 @@ from evdev import AbsInfo, UInput
 from evdev import ecodes as E
 
 import grace
-from runctl import ControlSession
+from runctl import ControlSession, clock
 
 STICKS = (E.ABS_X, E.ABS_Y, E.ABS_RX, E.ABS_RY)
 MOVEMENT = {
@@ -88,6 +88,21 @@ class PadSession(ControlSession):
         self.pad.write(E.EV_ABS, E.ABS_RX, round(x * 32767))
         self.pad.write(E.EV_ABS, E.ABS_RY, round(y * 32767))
         self.pad.syn()
+
+    def approach_ledge(self):
+        """Start pitching down during the last 400 ms of the 1.50 s walk."""
+        try:
+            self.down("w")
+            try:
+                end = clock() + 1.50
+                self.wait(1.10)
+                self.axes(0, 1)
+                self.wait(max(0, end - clock()))
+            finally:
+                self.up("w")
+            self.wait(1650 / 2600 - 0.40)
+        finally:
+            self.axes(0, 0)
 
     def aim(self, dx, dy):
         """One bounded pulse in scoped image pixels. Recheck the tree afterwards."""

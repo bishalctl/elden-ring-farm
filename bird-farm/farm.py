@@ -216,8 +216,11 @@ def ridge(im):
 
 
 def approach(s):
-    s.tap("w", 1.50 if isinstance(s, PadSession) else 1.545)
-    s.turn(0, 1650)
+    if isinstance(s, PadSession):
+        s.approach_ledge()
+    else:
+        s.tap("w", 1.545)
+        s.turn(0, 1650)
     s.wait(0.9)
     x, y = ridge(s.frame())
     if y < 193:
@@ -272,7 +275,54 @@ def zoom_crop(im):
     return np.median(vals) > 0.73
 
 
+# (tree offset, first and last phase bounds). Each pair of central
+# samples predicts a different gap after the full draw and flight.
+CROSSINGS = (
+    (PAD_OFFSET, 10.60, 10.95),
+    ((-50, -76), 13.50, 13.80),
+    ((9, -45), 16.32, 16.59),
+)
+
+
+class CrossingTracker:
+    """Follow the outbound pass without mistaking a single late match for motion."""
+
+    def __init__(self):
+        self.index = 0
+        self.history = []
+        self.expires = 0
+
+    def observe(self, t, score, contrast, now):
+        _, lo, hi = CROSSINGS[self.index]
+        if not self.index and lo < t < hi and score > 0.85 and contrast > 0.06:
+            return True
+        self.history = [(p, at) for p, at in self.history if now - at < 0.55]
+        if score > 0.85 and contrast > 0.085 and 11.0 < t < 17.4:
+            # Samples are ~160 ms apart. Demand progression at patrol speed
+            # within two samples of tolerance, also after moving the camera.
+            moving = any(
+                now - at >= 0.08 and t > p and abs((t - p) - (now - at)) < 0.32
+                for p, at in self.history
+            )
+            self.history.append((t, now))
+            if moving and self.index and lo < t < hi and now < self.expires:
+                return True
+            if moving and t > hi:
+                for i in range(self.index + 1, len(CROSSINGS)):
+                    _, start, end = CROSSINGS[i]
+                    if t <= start - 0.75:
+                        self.index = i
+                        self.expires = now + (end - t) + 0.65
+                        self.history.clear()
+                        return False
+        if self.index and now >= self.expires:
+            self.index = 0
+            self.history.clear()
+        return False
+
+
 def fire_when_clear(s):
+    tracker = CrossingTracker()
     dx, dy = 0, 0
     if isinstance(s, PadSession):
         im = s.frame()
@@ -294,24 +344,28 @@ def fire_when_clear(s):
                 round(contrast, 3),
             )
             first = False
-        # The early 10.53 sample can occur before the bird has fully
-        # entered the controller's calibrated crossing. Prefer the two
-        # central samples (10.68 and 10.85) and reject weak matches.
         if isinstance(s, PadSession):
-            clear = 10.6 < t < 10.95 and score > 0.85 and contrast > 0.06
+            previous = tracker.index
+            clear = tracker.observe(t, score, contrast, clock())
+            if tracker.index != previous:
+                goal = CROSSINGS[tracker.index][0]
+                log("realigning for crossing", tracker.index + 1, "phase", round(t, 2))
+                im = align(s, goal)
+                dx, dy = map(round, tree(im))
+                continue
         else:
             clear = 10.48 < t < 11.05 and score > 0.69 and contrast > 0.045
         if clear:
             log("crossing", round(t, 2), round(score, 2), "wait", round(clock() - start, 2))
             # The measured crossing predicts the gap after a full draw and
-            # ~1.67 s of flight. The offset includes the measured vertical drop.
+            # ~1.67–1.9 s of flight. The offset includes the measured vertical drop.
             if not isinstance(s, PadSession):
                 s.turn(92, 78)
             s.wait(0.107)
             require(zoom_crop(gap(s)), "Scope changed before draw")
             s.tap("left", 1.25)
             log("released")
-            return clock()
+            return clock(), tracker.index
         s.wait(0.03)
     raise RuntimeError("No clear crossing in one patrol")
 
@@ -408,10 +462,16 @@ def follow_up(s, fire):
     return second, offset
 
 
-def fall(s, fire, correction):
-    s.wait(fire + 2.13 - clock())
-    s.turn(-92 - correction[0], -78 - correction[1])
-    s.wait(0.13)
+def fall(s, fire, correction, *, backup=False):
+    if backup:
+        # The normal post-shot turn brings the tree back to (0, 0).
+        # Go there directly from either later view while the bird charges.
+        align(s, (0, 0))
+        s.wait(max(0, fire + 2.26 - clock()))
+    else:
+        s.wait(fire + 2.13 - clock())
+        s.turn(-92 - correction[0], -78 - correction[1])
+        s.wait(0.13)
     s.up("right")
     s.wait(0.36)
     s.turn(0, 724)
@@ -453,9 +513,10 @@ def back(s, offset):
     west = direction(im)
     require(abs(west - 591) <= 4, "Wrong direction for return")
     # Cancel lateral drift on the safe leg back from the ledge.
-    correction = -round(max(-65, min(65, (offset - 14) * 1.2)))
     if isinstance(s, PadSession):
-        target = 591 - round(correction / 12.5)
+        # Returning toward x=14 left the next start right on the lateral
+        # correction threshold (x=15). Aim closer to the lane centre.
+        target = 592 + max(-5, min(4, round(offset * 1.2 / 12.5)))
         for _ in range(3):
             if abs(west - target) <= 1:
                 break
@@ -471,6 +532,7 @@ def back(s, offset):
         )
         rest(s, returning=True)
         return
+    correction = -round(max(-65, min(65, (offset - 14) * 1.2)))
     s.turn(correction, 0)
     s.wait(0.055)
     s.tap("s", 1.695)
@@ -488,12 +550,15 @@ def cycle(s, cmd):
     require(available, "Out of arrows in the first slot. Restock at Grace before restarting.")
     offset, _ = approach(s)
     scope(s)
-    fire = fire_when_clear(s)
+    fire, crossing = fire_when_clear(s)
     correction = (0, 0)
-    if not hit(s, fire):
+    confirmed = hit(s, fire)
+    if not confirmed:
         log("hit unconfirmed")
-        fire, correction = follow_up(s, fire)
-    dropped = fall(s, fire, correction)
+        # Only the original opening has a calibrated stationary retry.
+        if not crossing:
+            fire, correction = follow_up(s, fire)
+    dropped = fall(s, fire, correction, backup=bool(crossing))
     if not dropped:
         log("descent unconfirmed, returning after observation window")
     back(s, offset)

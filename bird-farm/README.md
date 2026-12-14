@@ -60,7 +60,11 @@ The runner reads keyboard hotkeys without grabbing them. It sends only gamepad e
 
 The default Xbox layout uses Y to rest, B to leave, LB to scope and RB to draw. The camera starts looking down as the character stands. At Grace, a strong local terrain match can skip comparisons with distant sections of the path. The movement and compass checks still apply.
 
-The controller waits for the middle of the calibrated crossing. If the bird has already passed the opening or the match is weak, it waits for a clear pass. The log records the patrol sample when the scope is ready and the wait in seconds before a crossing is accepted.
+On the way to the ledge, the controller tilts the camera down during the last 0.4 seconds of the walk. It still checks the tip and the surrounding rock before taking any corrective step. The return heading aims closer to the middle of the path to reduce sideways corrections after the next reset.
+
+The controller prefers the original opening. If the bird has passed it, the runner can aim at two later points on the same outbound pass without moving the character. It checks motion across multiple frames, chooses the next opening with enough time to aim, then checks the tree alignment, bird movement and scope again before drawing. If both opportunities pass without a strong match it waits for the original opening on the next patrol. The stationary retry is only calibrated for the original shot. After either backup shot the controller aims directly at the view used to watch for the fall.
+
+The log reports the starting patrol phase and the wait before drawing. `realigning for crossing 2` and `realigning for crossing 3` identify the two backups. Phase values are positions in the recorded patrol, not elapsed wait times.
 
 Camera speed, stick settings and frame rate affect calibration. The runner verifies the return path at the ledge. While running back, it watches for **Rest at site of grace**. On the first match it releases the stick and presses Y immediately. Other Y prompts do not qualify. It checks the terrain and adjusts position after standing for the next approach. It aligns the tree with short stick movements before the crossing, shifts the patrol search area with the tree, and checks the scope again before the 1.25-second draw. It uses the same post-reset rune checks as the keyboard runner. Supervise each run.
 

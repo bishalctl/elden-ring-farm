@@ -209,6 +209,71 @@ class OutputTests(unittest.TestCase):
             [call(E.EV_ABS, E.ABS_RX, 0), call(E.EV_ABS, E.ABS_RY, 0)],
         )
 
+    def test_approach_motion_has_fixed_deadline(self):
+        with (
+            patch.object(controller, "clock", side_effect=[10, 11.25]),
+            patch.object(self.s, "wait") as wait,
+        ):
+            self.s.approach_ledge()
+        self.assertEqual(wait.call_args_list, [call(1.10), call(0.25), call(1650 / 2600 - 0.40)])
+        self.assertFalse(self.s.held)
+        self.assertEqual(
+            self.pad.write.call_args_list,
+            [
+                call(E.EV_ABS, E.ABS_Y, -32767),
+                call(E.EV_ABS, E.ABS_RX, 0),
+                call(E.EV_ABS, E.ABS_RY, 32767),
+                call(E.EV_ABS, E.ABS_Y, 0),
+                call(E.EV_ABS, E.ABS_RX, 0),
+                call(E.EV_ABS, E.ABS_RY, 0),
+            ],
+        )
+
+    def test_approach_interruption_releases_both_sticks(self):
+        with (
+            patch.object(self.s, "wait", side_effect=[None, KeyboardInterrupt]),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.s.approach_ledge()
+        self.assertFalse(self.s.held)
+        for write in self.pad.write.call_args_list[-3:]:
+            self.assertEqual(write.args[2], 0)
+
+
+class CrossingTests(unittest.TestCase):
+    def test_late_starts_realign_and_wait_for_new_evidence(self):
+        for index, phases in [(1, [11.8, 11.96, 13.39, 13.55]), (2, [14.01, 14.18, 16.23, 16.38])]:
+            with self.subTest(index=index):
+                tracker = farm.CrossingTracker()
+                for i, phase in enumerate(phases):
+                    fire = tracker.observe(phase, 0.94, 0.13, phase)
+                    self.assertEqual(fire, i == 3)
+                    self.assertEqual(tracker.index, index if i else 0)
+
+    def test_passed_backup_transitions_to_last_then_expires(self):
+        tracker = farm.CrossingTracker()
+        for t in [12.12, 12.28, 13.55, 13.86]:
+            self.assertFalse(tracker.observe(t, 0.94, 0.14, t))
+        self.assertEqual(tracker.index, 2)
+        self.assertFalse(tracker.observe(16.23, 0.94, 0.14, 16.23))
+        self.assertFalse(tracker.observe(16.38, 0.94, 0.14, 17.9))
+        self.assertEqual(tracker.index, 0)
+        self.assertTrue(tracker.observe(10.68, 0.94, 0.14, 40))
+
+    def test_reject_stale_weak_reversed_or_jumping_matches(self):
+        for t, score, contrast, now in [
+            (12.12, 0.8, 0.16, 0.16),
+            (12.12, 0.96, 0.04, 0.16),
+            (12.12, 0.96, 0.16, 1),
+            (11.8, 0.96, 0.16, 0.16),
+            (11.96, 0.96, 0.16, 0.16),
+            (14.18, 0.96, 0.16, 0.16),
+        ]:
+            tracker = farm.CrossingTracker()
+            self.assertFalse(tracker.observe(11.96, 0.94, 0.16, 0))
+            self.assertFalse(tracker.observe(t, score, contrast, now))
+            self.assertEqual(tracker.index, 0)
+
 
 class CLITests(unittest.TestCase):
     def setUp(self):
@@ -338,6 +403,55 @@ class FeedbackTests(unittest.TestCase):
         capture.assert_any_call(TARGET, 581, 339, 229, 179, 1)
         self.s.tap.assert_called_once_with("left", 1.25)
 
+    def test_only_draw_after_aim_and_scope_confirmation_at_each_backup(self):
+        for index, samples in [
+            (1, [11.80, 11.96, 13.39, 13.55]),
+            (2, [14.01, 14.18, 16.23, 16.38]),
+        ]:
+            target = farm.CROSSINGS[index][0]
+
+            phases = iter(samples)
+
+            def read_phase(_, readings=phases):
+                t = next(readings)
+                now.return_value = t
+                return t, 0.94, 0.13
+
+            with (
+                self.subTest(index=index),
+                patch.object(farm, "scoped", return_value=True),
+                patch.object(farm, "tree", side_effect=[farm.PAD_OFFSET, target]),
+                patch.object(farm, "align") as align,
+                patch.object(farm, "log"),
+                patch.object(farm, "phase", side_effect=read_phase),
+                patch.object(farm, "capture") as capture,
+                patch.object(farm, "clock", return_value=samples[0]) as now,
+                patch.object(farm, "zoom_crop", return_value=True) as zoom,
+            ):
+                self.s.reset_mock()
+                self.assertEqual(farm.fire_when_clear(self.s)[1], index)
+                align.assert_called_once_with(self.s, target)
+                capture.assert_any_call(TARGET, 661 + target[0], 410 + target[1], 229, 179, 1)
+                zoom.assert_called_once()
+                self.s.tap.assert_called_once_with("left", 1.25)
+
+    def test_backup_restores_view_without_retrying_at_the_old_opening(self):
+        with (
+            patch.object(farm, "check_arrows", return_value=True),
+            patch.object(farm, "approach", return_value=(1, 215)),
+            patch.object(farm, "scope"),
+            patch.object(farm, "fire_when_clear", return_value=(10, 2)),
+            patch.object(farm, "hit", return_value=False),
+            patch.object(farm, "follow_up") as retry,
+            patch.object(farm, "align", side_effect=RuntimeError("lost tree")) as align,
+            self.assertRaisesRegex(RuntimeError, "lost tree"),
+        ):
+            farm.cycle(self.s, Mock())
+        retry.assert_not_called()
+        align.assert_called_once_with(self.s, (0, 0))
+        self.s.turn.assert_not_called()
+        self.s.down.assert_not_called()
+
     def test_drift_or_scope_loss_blocks_draw(self):
         with (
             patch.object(farm, "scoped", return_value=True),
@@ -358,7 +472,8 @@ class FeedbackTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "missing edge"),
         ):
             farm.approach(self.s)
-        self.s.tap.assert_called_once_with("w", 1.50)
+        self.s.approach_ledge.assert_called_once_with()
+        self.s.tap.assert_not_called()
 
     def test_return_requires_heading_and_terrain(self):
         with (
@@ -367,9 +482,9 @@ class FeedbackTests(unittest.TestCase):
             patch.object(farm.terrain, "locate", return_value=("home", -10, 1, 592)),
         ):
             with self.assertRaisesRegex(RuntimeError, "heading"):
-                farm.back(self.s, -25)
+                farm.back(self.s, -40)
             with self.assertRaisesRegex(RuntimeError, "return path"):
-                farm.back(self.s, 14)
+                farm.back(self.s, 0)
         self.s.tap.assert_not_called()
 
     def test_returns_at_first_rest_prompt_without_centering(self):
@@ -381,7 +496,7 @@ class FeedbackTests(unittest.TestCase):
             patch.object(farm, "menu", return_value=True),
             patch.object(farm, "center_at_grace") as center,
         ):
-            farm.back(self.s, 14)
+            farm.back(self.s, 0)
         self.assertEqual(self.s.method_calls[:3], [call.down("s"), call.up("s"), call.tap("e")])
         self.assertEqual(prompt.call_count, 2)
         locate.assert_called_once()
@@ -419,7 +534,8 @@ class FeedbackTests(unittest.TestCase):
     def test_confirmed_pad_position_skips_redundant_step(self):
         with patch.object(farm, "ridge", return_value=(0, 205)) as ridge:
             self.assertEqual(farm.approach(self.s), (0, 205))
-        self.s.tap.assert_called_once_with("w", 1.50)
+        self.s.approach_ledge.assert_called_once_with()
+        self.s.tap.assert_not_called()
         ridge.assert_called_once()
 
     def test_short_approach_still_rechecks_ledge(self):

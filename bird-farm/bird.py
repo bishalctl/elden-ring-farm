@@ -387,6 +387,14 @@ def main():
     bound.add_argument(
         "--minutes", type=int, help="Finish the current attempt when this many minutes elapse"
     )
+    bound.add_argument(
+        "--runes",
+        "--target-runes",
+        dest="target_runes",
+        type=int,
+        metavar="TOTAL",
+        help="Stop when the confirmed rune balance reaches or exceeds TOTAL",
+    )
     farm_parser.add_argument(
         "--resume", action="store_true", help="Clear a previous F10 stop when you arm with F8"
     )
@@ -410,10 +418,11 @@ def main():
     if args.cmd == "farm":
         if args.background and not args.controller:
             parser.error("--background requires --controller.")
-        if args.minutes is None and args.loops is None:
+        bounds = (args.minutes, args.loops, args.target_runes)
+        if all(n is None for n in bounds):
             args.loops = 1
-        if any(n is not None and n < 1 for n in (args.minutes, args.loops)):
-            parser.error("Use a positive loop count or duration.")
+        if any(n is not None and n < 1 for n in bounds):
+            parser.error("Use a positive loop count, duration or rune target.")
     elif not 1 <= getattr(args, "loops", 1) <= 99 or getattr(args, "gain", 0) < 0:
         parser.error("Choose 1–99 loops and a nonnegative gain.")
     if args.cmd in ("inspect", "play"):
@@ -476,7 +485,7 @@ def main():
                 session.wait(1.5)  # Allow Wine to discover the virtual device.
             else:
                 session = stack.enter_context(Session(target, keys))
-            run(session, args.loops, args.minutes)
+            run(session, args.loops, args.minutes, target_runes=args.target_runes)
             return
         if args.cmd == "play":
             print("Steam prohibits automation. Offline status and permission cannot be verified.")

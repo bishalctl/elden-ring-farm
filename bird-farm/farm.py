@@ -554,11 +554,22 @@ def center_at_grace(s, *, departure=False):
     raise RuntimeError("Could not center at Grace within seven corrections")
 
 
-def run(s, loops=None, minutes=None):
-    require(loops is not None or minutes is not None, "Set the number of runs or a time limit")
+def run(s, loops=None, minutes=None, *, target_runes=None):
+    limits = [n for n in (loops, minutes, target_runes) if n is not None]
+    require(len(limits) == 1 and limits[0] > 0, "Set one positive loop, time or rune limit")
     cmd = engine()
     start = clock()
-    acquire(s, s.frame())
+    im = s.frame()
+    if target_runes is not None:
+        log(f"target balance {target_runes:,} runes")
+        # Check a visible HUD before any movement. A seated character may
+        # need to leave the Grace menu before the counter becomes readable.
+        if not menu(im):
+            visible = balance(s, cmd, seconds=1.2)
+            if visible is not None and visible >= target_runes:
+                log(f"target already reached at {visible:,} runes")
+                return
+    acquire(s, im)
     rest(s)
     stand(s)
     total = balance(s, cmd)
@@ -567,7 +578,11 @@ def run(s, loops=None, minutes=None):
     log("starting runes", total)
     n = 0
     misses = 0
-    while (loops is None or n < loops) and (minutes is None or clock() - start < 60 * minutes):
+    while (
+        (loops is None or n < loops)
+        and (minutes is None or clock() - start < 60 * minutes)
+        and (target_runes is None or total < target_runes)
+    ):
         then = clock()
         after = cycle(s, cmd)
         require(after is not None, "Cannot verify runes after reset")
@@ -579,4 +594,6 @@ def run(s, loops=None, minutes=None):
         )
         total = after
         require(misses < 3, "Three resets without a gain. Check ammunition and position.")
+    if target_runes is not None:
+        log(f"target reached at {total:,} runes")
     log("finished at Grace")

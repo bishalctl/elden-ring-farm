@@ -228,6 +228,19 @@ class CLITests(unittest.TestCase):
         with patch.object(sys, "argv", ["bird", "farm", *args]):
             bird.main()
 
+    def test_controller_rune_goal_has_no_timer_or_default_loop(self):
+        self.keyboard.active_keys.return_value = []
+        with patch.object(bird, "arm", return_value=VIEW):
+            self.launch("--controller", "--background", "--runes", "3000000")
+        self.assertEqual(self.run.call_args.args[1:], (None, None))
+        self.assertEqual(self.run.call_args.kwargs, {"target_runes": 3000000})
+
+    def test_invalid_rune_goals_do_not_arm(self):
+        for args in (["0"], ["-1"], ["10", "--loops", "2"], ["10", "--minutes", "1"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.launch("--runes", *args)
+        self.run.assert_not_called()
+
     def test_background_requires_pad(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.launch("--background")

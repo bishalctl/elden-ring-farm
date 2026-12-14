@@ -17,7 +17,21 @@ Run these commands in the folder containing this guide. The runner uses local Op
 4. It starts back as soon as it detects sustained descent below the lip. An uncertain fall gets a short observation window. It checks the rest prompt, resets and reads the balance twice after standing. Three consecutive resets without a gain stop the run. A lower or unreadable balance stops it immediately.
 5. **F10 stops the runner.** It releases held controls and leaves a STOP file. Return to Grace manually, then run `./bird farm --loops 1 --resume` and press F8 to clear the stop. Loss of focus, window changes and uncertain positioning also stop the runner. A stop can leave the character on the ledge.
 
-Use `./bird farm --loops 10` for a count or `./bird farm --minutes 120` for a time limit. The current attempt finishes at the limit. The default is one attempt. Supervise it. Initial movement is timed, so frame stalls, equipment changes, camera settings, obscured terrain or a changed starting position may cause failure or a fall. It cannot retrieve dropped runes. For an unexpected stop, check the character before restarting.
+Choose one stopping condition. With no limit specified the runner makes one attempt.
+
+- `--runes 3000000` stops when the confirmed **total balance** is at least 3,000,000. Existing runes count. The last payout can carry the balance over the target. Each reset logs the confirmed balance and session gain. If the visible balance already meets the target, the runner exits before moving. When starting in the Grace menu it checks the balance after standing, before heading to the ledge.
+- `--loops 10` makes ten attempts.
+- `--minutes 120` finishes the current attempt when the time expires.
+
+To run to a balance of three million in background controller mode, use the following command and press **F8** with the game visible fullscreen.
+
+```sh
+./bird farm --controller --background --runes 3000000
+```
+
+The target has no time limit. F10, ammunition checks, visibility guards and other safety stops still apply. If a run stops early, use the same total when restarting.
+
+Supervise the run. Initial movement is timed, so frame stalls, equipment changes, camera settings, obscured terrain or a changed starting position may cause failure or a fall. It cannot retrieve dropped runes. For an unexpected stop, check the character before restarting.
 
 Both runners check the **first arrow slot** after resting, before leaving Grace. Keep its count visible. If the slot is empty or unreadable, the farm stops at Grace and asks you to check your arrows. It skips a follow-up shot if it cannot confirm arrows remain, then returns to Grace so the equipped stack can refill from storage. The HUD count covers the equipped stack only. The farm never switches to the second slot or assumes a reserve quantity.
 

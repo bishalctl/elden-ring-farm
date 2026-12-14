@@ -169,7 +169,9 @@ class RunnerTests(unittest.TestCase):
             arm.return_value = "game"
             bird.main()
             session.assert_called_once_with("game", ["input"])
-            launch.assert_called_once_with(session.return_value.__enter__.return_value, None, 120)
+            launch.assert_called_once_with(
+                session.return_value.__enter__.return_value, None, 120, target_runes=None
+            )
 
     def test_never_rest_on_message(self):
         s = Mock()
@@ -261,6 +263,32 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 runctl.Session("target", [keyboard]).check()
             stop.touch.assert_called_once()
+
+    def test_already_reached_target_never_moves(self):
+        s = Mock()
+        with (
+            patch.object(farm, "engine"),
+            patch.object(farm, "menu", return_value=False),
+            patch.object(farm, "balance", return_value=3000000),
+            patch.object(farm, "acquire") as acquire,
+        ):
+            farm.run(s, target_runes=3000000)
+            acquire.assert_not_called()
+
+    def test_target_is_absolute_and_checks_before_next_departure(self):
+        for start, totals in [
+            (3000010, []),
+            (2999999, [3000000]),
+            (2980000, [2980000, 2993245, 3006490]),
+        ]:
+            with ExitStack() as stack:
+                for name in ("engine", "stand", "acquire", "rest", "log"):
+                    stack.enter_context(patch.object(farm, name))
+                stack.enter_context(patch.object(farm, "menu", return_value=True))
+                stack.enter_context(patch.object(farm, "balance", return_value=start))
+                cycle = stack.enter_context(patch.object(farm, "cycle", side_effect=totals))
+                farm.run(Mock(), target_runes=3000000)
+                self.assertEqual(cycle.call_count, len(totals))
 
     def simulate(self, totals):
         with ExitStack() as stack:

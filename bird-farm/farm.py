@@ -177,11 +177,14 @@ EMPTY = (TIMES > 17) & (TIMES < 23)
 def stand(s):
     require(menu(s.frame()), "Expected Palace Approach Ledge-Road menu")
     s.tap("q")
-    s.wait(3.12)
     if isinstance(s, PadSession):
+        # Start looking down during the stand animation. No walking until
+        # the compass, ground and Grace prompt are all confirmed.
+        s.wait(2.35)
         s.stick(0, 1, 0.75)
         s.wait(0.28)
         return center_at_grace(s, departure=True)
+    s.wait(3.12)
     for _ in range(4):
         im = compass_frame(s)
         x = direction(im)
@@ -277,11 +280,29 @@ def fire_when_clear(s):
         dx, dy = map(round, tree(im))
         require(max(abs(dx - PAD_OFFSET[0]), abs(dy - PAD_OFFSET[1])) < 5, "Aim drifted")
     start = clock()
+    first = True
     while clock() - start < 37:
         s.check()
         t, score, contrast = phase(capture(s.target, 661 + dx, 410 + dy, 229, 179, 1))
-        if 10.48 < t < 11.05 and score > 0.69 and contrast > 0.045:
-            log("crossing", round(t, 2), round(score, 2))
+        if first:
+            log(
+                "scope ready · patrol phase",
+                round(t, 2),
+                "match",
+                round(score, 2),
+                "contrast",
+                round(contrast, 3),
+            )
+            first = False
+        # The early 10.53 sample can occur before the bird has fully
+        # entered the controller's calibrated crossing. Prefer the two
+        # central samples (10.68 and 10.85) and reject weak matches.
+        if isinstance(s, PadSession):
+            clear = 10.6 < t < 10.95 and score > 0.85 and contrast > 0.06
+        else:
+            clear = 10.48 < t < 11.05 and score > 0.69 and contrast > 0.045
+        if clear:
+            log("crossing", round(t, 2), round(score, 2), "wait", round(clock() - start, 2))
             # The measured crossing predicts the gap after a full draw and
             # ~1.67 s of flight. The offset includes the measured vertical drop.
             if not isinstance(s, PadSession):
@@ -549,8 +570,12 @@ def center_at_grace(s, *, departure=False):
             raise RuntimeError("No rest prompt at the mapped Grace position")
         duration = min(0.78, max(0.078, distance / 635 + 0.028))
         s.tap(key, duration)
-        s.turn(0, 1250)
-        s.wait(0.91)
+        if departure:
+            s.stick(0, 1, 0.2)
+            s.wait(0.60)
+        else:
+            s.turn(0, 1250)
+            s.wait(0.91)
     raise RuntimeError("Could not center at Grace within seven corrections")
 
 

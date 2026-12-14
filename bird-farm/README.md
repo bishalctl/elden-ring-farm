@@ -58,7 +58,11 @@ Use the same location, equipment and HUD as above. The virtual gamepad requires 
 
 The runner reads keyboard hotkeys without grabbing them. It sends only gamepad events, leaves focus alone and never moves the desktop pointer. **Gamepad events are global.** Other applications may respond, including apps with gamepad shortcuts or controller-to-mouse mappings. Close those apps or disable those mappings first. Keep the physical pad idle. Wine or Steam Input may assign the virtual pad to another player, and some configurations pause or ignore input while unfocused.
 
-The default Xbox layout uses Y to rest, B to leave, LB to scope and RB to draw. Camera speed, stick settings and frame rate affect calibration. The runner verifies the return path at the ledge. While running back, it watches for **Rest at site of grace**. On the first match it releases the stick and presses Y immediately. Other Y prompts do not qualify. It checks the terrain and adjusts position after standing for the next approach. It aligns the tree with short stick movements before the crossing, shifts the patrol search area with the tree, and checks the scope again before the 1.25-second draw. It uses the same post-reset rune checks as the keyboard runner. Supervise each run.
+The default Xbox layout uses Y to rest, B to leave, LB to scope and RB to draw. The camera starts looking down as the character stands. At Grace, a strong local terrain match can skip comparisons with distant sections of the path. The movement and compass checks still apply.
+
+The controller waits for the middle of the calibrated crossing. If the bird has already passed the opening or the match is weak, it waits for a clear pass. The log records the patrol sample when the scope is ready and the wait in seconds before a crossing is accepted.
+
+Camera speed, stick settings and frame rate affect calibration. The runner verifies the return path at the ledge. While running back, it watches for **Rest at site of grace**. On the first match it releases the stick and presses Y immediately. Other Y prompts do not qualify. It checks the terrain and adjusts position after standing for the next approach. It aligns the tree with short stick movements before the crossing, shifts the patrol search area with the tree, and checks the scope again before the 1.25-second draw. It uses the same post-reset rune checks as the keyboard runner. Supervise each run.
 
 ## Read-only watcher
 

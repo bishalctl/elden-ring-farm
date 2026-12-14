@@ -89,8 +89,17 @@ def candidates(im, views=VIEWS):
 
 
 def locate(im):
-    points = sorted(candidates(im), reverse=True)
-    if not points or points[0][0] < 19:
+    # Home is the first reference. A strong, nearby match need not
+    # wait for comparisons against all seven more distant views.
+    matches = candidates(im)
+    first = next(matches, None)
+    if first is None:
+        raise RuntimeError("Terrain not recognized near Grace")
+    count, name, x, y, west, _ = first
+    if name == "home" and count >= 90 and max(abs(x), abs(y)) <= 65:
+        return name, x, y, west
+    points = sorted([first, *matches], reverse=True)
+    if points[0][0] < 19:
         raise RuntimeError("Terrain not recognized near Grace")
     _, name, x, y, w, _ = points[0]
     if abs(x) > 335 or not -750 < y < 1020:

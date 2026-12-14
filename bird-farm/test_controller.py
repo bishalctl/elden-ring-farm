@@ -328,7 +328,7 @@ class FeedbackTests(unittest.TestCase):
                 "tree",
                 side_effect=[np.array([20, -100]), np.array([-80, -71]), np.array([-80, -71])],
             ),
-            patch.object(farm, "phase", return_value=(10.53, 0.92, 0.11)),
+            patch.object(farm, "phase", return_value=(10.68, 0.92, 0.11)),
             patch.object(farm, "capture") as capture,
             patch.object(farm, "zoom_crop", return_value=True),
         ):
@@ -342,7 +342,7 @@ class FeedbackTests(unittest.TestCase):
         with (
             patch.object(farm, "scoped", return_value=True),
             patch.object(farm, "tree", side_effect=[(0, 0), farm.PAD_OFFSET]),
-            patch.object(farm, "phase", return_value=(10.53, 0.92, 0.11)),
+            patch.object(farm, "phase", return_value=(10.68, 0.92, 0.11)),
             patch.object(farm, "capture"),
             patch.object(farm, "zoom_crop", return_value=False),
         ):
@@ -415,3 +415,50 @@ class FeedbackTests(unittest.TestCase):
             farm.stand(self.s)
         self.s.tap.assert_called_once_with("q")
         center.assert_called_once_with(self.s, departure=True)
+
+    def test_confirmed_pad_position_skips_redundant_step(self):
+        with patch.object(farm, "ridge", return_value=(0, 205)) as ridge:
+            self.assertEqual(farm.approach(self.s), (0, 205))
+        self.s.tap.assert_called_once_with("w", 1.50)
+        ridge.assert_called_once()
+
+    def test_short_approach_still_rechecks_ledge(self):
+        with (
+            patch.object(farm, "ridge", side_effect=[(0, 170), (0, 175)]) as ridge,
+            self.assertRaisesRegex(RuntimeError, "shooting position"),
+        ):
+            farm.approach(self.s)
+        self.assertEqual(ridge.call_count, 2)
+
+    def test_home_shortcut_needs_a_strong_local_match(self):
+        def strong():
+            yield 100, "home", -18, 12, 592, 0
+            raise AssertionError("Unexpected extra view")
+
+        with patch.object(farm.terrain, "candidates", return_value=strong()):
+            self.assertEqual(farm.terrain.locate(None), ("home", -18, 12, 592))
+        weak = iter([(30, "home", 0, 0, 592, 0), (90, "out3", 16, 155, 592, 0)])
+        with patch.object(farm.terrain, "candidates", return_value=weak):
+            self.assertEqual(farm.terrain.locate(None), ("out3", 16, 155, 592))
+
+    def test_early_or_uncertain_phase_does_not_start_draw(self):
+        with (
+            patch.object(farm, "scoped", return_value=True),
+            patch.object(farm, "tree", return_value=farm.PAD_OFFSET),
+            patch.object(
+                farm,
+                "phase",
+                side_effect=[
+                    (8.5, 0.96, 0.12),
+                    (10.53, 0.93, 0.11),
+                    (10.68, 0.8, 0.08),
+                    (10.68, 0.96, 0.01),
+                    (10.68, 0.96, 0.11),
+                ],
+            ) as phase,
+            patch.object(farm, "capture"),
+            patch.object(farm, "zoom_crop", return_value=True),
+        ):
+            farm.fire_when_clear(self.s)
+        self.assertEqual(phase.call_count, 5)
+        self.s.tap.assert_called_once_with("left", 1.25)

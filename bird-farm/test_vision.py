@@ -82,6 +82,25 @@ class VisionTests(unittest.TestCase):
         hud[7] = 0
         self.assertIsNone(arrows_available(hud))
 
+    def test_rune_count_retries_an_extra_ocr_digit(self):
+        hud = np.zeros((160, 360, 3), np.uint8)
+        hud[80:120, 27:29] = 255
+        hud[80:120, 290:292] = 255
+        for x in range(184, 274, 15):
+            hud[92:112, x : x + 14] = 255
+        with patch("vision.subprocess.run") as run:
+            from subprocess import CompletedProcess
+
+            run.side_effect = [
+                CompletedProcess([], 0, b"7292493"),
+                CompletedProcess([], 0, b"792493"),
+            ]
+            self.assertEqual(read_total(hud, []), 792493)
+            self.assertEqual(run.call_count, 2)
+        with patch("vision.subprocess.run") as run:
+            run.return_value.stdout = b"7292493"
+            self.assertIsNone(read_total(hud, []))
+
     def test_empty_hud(self):
         with patch("vision.subprocess.run") as run:
             self.assertIsNone(read_total(np.zeros((160, 360, 3), np.uint8), []))

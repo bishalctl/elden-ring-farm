@@ -358,3 +358,47 @@ class FeedbackTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "return path"):
                 farm.back(self.s, 14)
         self.s.tap.assert_not_called()
+
+    def test_returns_at_first_rest_prompt_without_centering(self):
+        with (
+            patch.object(farm, "direction", return_value=591),
+            patch.object(farm, "compass_frame"),
+            patch.object(farm.terrain, "locate", return_value=("edge", 0, 900, 591)) as locate,
+            patch.object(farm, "rest_prompt", side_effect=[False, True]) as prompt,
+            patch.object(farm, "menu", return_value=True),
+            patch.object(farm, "center_at_grace") as center,
+        ):
+            farm.back(self.s, 14)
+        self.assertEqual(self.s.method_calls[:3], [call.down("s"), call.up("s"), call.tap("e")])
+        self.assertEqual(prompt.call_count, 2)
+        locate.assert_called_once()
+        center.assert_not_called()
+        self.s.turn.assert_not_called()
+        self.s.stick.assert_not_called()
+
+    def test_release_on_failed_capture_during_return(self):
+        with (
+            patch.object(farm, "rest_prompt", side_effect=RuntimeError("hidden")),
+            self.assertRaisesRegex(RuntimeError, "hidden"),
+        ):
+            farm.rest(self.s, returning=True)
+        self.assertEqual(self.s.method_calls, [call.down("s"), call.up("s")])
+
+    def test_missing_prompt_stops_after_bounded_return(self):
+        with (
+            patch.object(farm, "rest_prompt", return_value=False),
+            patch.object(farm, "clock", side_effect=[0, 1, 1.6, 1.6, 2.5]),
+            self.assertRaisesRegex(RuntimeError, "prompt"),
+        ):
+            farm.rest(self.s, returning=True)
+        self.s.up.assert_called_once_with("s")
+        self.s.tap.assert_not_called()
+
+    def test_centering_occurs_on_departure(self):
+        with (
+            patch.object(farm, "menu", return_value=True),
+            patch.object(farm, "center_at_grace") as center,
+        ):
+            farm.stand(self.s)
+        self.s.tap.assert_called_once_with("q")
+        center.assert_called_once_with(self.s, departure=True)

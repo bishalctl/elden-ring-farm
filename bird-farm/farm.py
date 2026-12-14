@@ -128,16 +128,33 @@ def align(s, goal=(0, 0)):
     raise RuntimeError("Aim did not settle")
 
 
-def rest(s):
+def rest_prompt(s):
+    s.check()
+    hud = capture(s.target, 390, 565, 510, 85, 1)
+    return find(hud[:, :, 1], PROMPT)[0] > 0.79
+
+
+def run_to_grace(s):
+    """Watch the prompt during the return. Release the stick on the first match."""
+    s.down("s")
+    try:
+        deadline = clock() + 1.57
+        while clock() < deadline:
+            if rest_prompt(s):
+                return True
+    finally:
+        s.up("s")
+    return False
+
+
+def rest(s, *, returning=False):
+    confirmed = returning and run_to_grace(s)
     end = clock() + 0.75
-    while True:
-        s.check()
-        hud = capture(s.target, 390, 565, 510, 85, 1)
-        if find(hud[:, :, 1], PROMPT)[0] > 0.79:
-            break
+    while not confirmed and not rest_prompt(s):
         require(clock() < end, "Rest prompt not visible")
         s.wait(0.045)
     s.tap("e")
+    log("rest pressed")
     s.wait(2.67)
     end = clock() + 4
     while clock() < end:
@@ -164,29 +181,15 @@ def stand(s):
     if isinstance(s, PadSession):
         s.stick(0, 1, 0.75)
         s.wait(0.28)
+        return center_at_grace(s, departure=True)
     for _ in range(4):
         im = compass_frame(s)
         x = direction(im)
         require(abs(x - 592) <= 15, "Unexpected orientation at Grace")
         if abs(x - 592) <= 1:
             break
-        s.turn(round((x - 592) * (12.5 if isinstance(s, PadSession) else 10)), 0)
+        s.turn(round((x - 592) * 10), 0)
         s.wait(0.16)
-    if isinstance(s, PadSession):
-        # Analog pitch varies with the frame at release. Verify the actual
-        # position against the mapped rocks at the lower camera limit.
-        name, lateral, progress, west = terrain.locate(im)
-        log("west", direction(im), "terrain", name, lateral, progress, west)
-        require(
-            name == "home"
-            and prompt(im)
-            and abs(direction(im) - 592) <= 1
-            and abs(west - 592) <= 6
-            and -55 <= lateral <= 15
-            and -28 <= progress <= 20,
-            "Cannot verify starting position at Grace",
-        )
-        return im
     score, u, v = find(im[:470, :575, 1], GROUND)
     log("west", x, "path", round(score, 2), u, v)
     require(
@@ -445,14 +448,13 @@ def back(s, offset):
             name in ("edge", "edge2") and 820 < progress < 1010 and abs(heading - west) <= 6,
             "Cannot verify the return path",
         )
-        s.tap("s", 1.57)
-        s.wait(0.75)
-        center_at_grace(s)
+        rest(s, returning=True)
         return
     s.turn(correction, 0)
     s.wait(0.055)
     s.tap("s", 1.695)
     s.wait(0.075)
+    rest(s)
 
 
 def cycle(s, cmd):
@@ -474,8 +476,7 @@ def cycle(s, cmd):
     if not dropped:
         log("descent unconfirmed, returning after observation window")
     back(s, offset)
-    log("return", round(clock() - fire, 2))
-    rest(s)
+    log("rest menu after release", round(clock() - fire, 2))
     stand(s)
     return balance(s, cmd)
 
@@ -516,15 +517,22 @@ def acquire(s, im):
     center_at_grace(s)
 
 
-def center_at_grace(s):
+def center_at_grace(s, *, departure=False):
     """Look down before entering. Recheck the mapped path after every step."""
     for _ in range(7):
         im = orient(s)
         name, x, y, west = terrain.locate(im)
         log("terrain", name, x, y, west)
         require(abs(west - 592) <= 6, "Terrain and compass disagree")
-        centered = abs(x + 20) <= (23 if isinstance(s, PadSession) else 35)
+        if departure:
+            require(
+                name in ("home", "out3", "rear1") and abs(x) < 160 and -260 < y < 285,
+                "Outside the Grace approach area",
+            )
+        centered = abs(x + 20) <= (23 if isinstance(s, PadSession) and not departure else 35)
         if name == "home" and prompt(im) and centered and -28 <= y <= 20:
+            if departure:
+                return im
             s.turn(0, -1100)
             s.wait(0.35)
             require(prompt(s.frame()), "Lost rest prompt")

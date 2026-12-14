@@ -169,7 +169,17 @@ def read_total(hud, cmd):
         raise ValueError("Expected a 360x160 HUD crop.")
     if any((image[80:120, x : x + 7] > 145).sum() < 28 for x in (26, 290)):
         return None
-    digits = cv.threshold(image[84:119, 91:282], 140, 255, cv.THRESH_BINARY)[1]
+    # A single threshold can split a glyph in Tesseract even when the HUD
+    # contains six intact digits. Retry while preserving the glyph-count guard.
+    for threshold in (140, 130, 150, 120, 160):
+        value = _read_digits(image[84:119, 91:282], cmd, threshold)
+        if value is not None:
+            return value
+    return None
+
+
+def _read_digits(crop, cmd, threshold):
+    digits = cv.threshold(crop, threshold, 255, cv.THRESH_BINARY)[1]
     x, y, w, h = cv.boundingRect(digits)
     if not (17 <= h <= 26 and 181 <= x + w <= 187 and w >= 6):
         return None
